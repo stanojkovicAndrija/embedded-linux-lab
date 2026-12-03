@@ -56,7 +56,8 @@ static ssize_t tmp105_read(struct file *file, char *buffer, size_t length,
 	int text_len;
 	pr_info("%s: raw=0x%04x, temperature=%d m°C\n", __func__,
 		(unsigned int)ret, temp);
-	ret = simple_read_from_buffer(buffer, length, offset, text, text_len);
+	text_len = scnprintf(text, sizeof(text), "%d\n", temp);
+	ret = simple_read_from_buffer(buffer, length, offset, text, text_len);//copies result from kernel to user space
 	return ret;
 }
 static ssize_t tmp105_write(struct file *file, const char __user *buf,
