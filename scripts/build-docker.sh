@@ -14,4 +14,5 @@ fi
 sudo docker run --rm -it \
     --user "$(id -u):$(id -g)" \
     --mount "type=bind,source=$PROJECT_DIR,target=/workspace" \
-    "$DOCKER_IMAGE" bash
+    --workdir /workspace \
+    "$DOCKER_IMAGE" "$@"

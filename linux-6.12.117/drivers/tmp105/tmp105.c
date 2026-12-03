@@ -27,25 +27,52 @@ static const struct of_device_id tmp105_idtable[] = { { .compatible =
 								"ti,tmp105" },
 						      {} };
 MODULE_DEVICE_TABLE(of, tmp105_idtable);
-static int tmp105_open(struct inode *, struct file *)
+static int tmp105_open(struct inode *inode, struct file *file)
 {
+	struct tmp105_data *my_data;
+	my_data = container_of(
+		inode->i_cdev, struct tmp105_data,
+		cdev); //container_of from the inode->i_cdev - that points to tmp105_data ->cdev(character device for /dev/tmp105_0), it gets the address from that pointer to get the address of whole struct tmp105_data
+	file->private_data =
+		my_data; //saves that pointer so we can access data when needed
 	pr_info("%s: File successfully opened\n", __func__);
 	return 0;
 }
-static ssize_t tmp105_read(struct file *, char *, size_t, loff_t *)
+static ssize_t tmp105_read(struct file *file, char *buffer, size_t length,
+			   loff_t *offset)
 {
-	pr_info("%s: Read succeeded\n", __func__);
-	return 0;
+	ssize_t ret;
+	struct tmp105_data *data =
+		file->private_data; //pointer to the pointer from open()
+	ret = i2c_smbus_read_word_swapped(data->client, 0x00);
+	if (ret < 0) {
+		pr_err("%s: Failed to read from temperature configuration register: %d\n",
+		       __func__, ret);
+		return ret;
+	}
+	int raw_temp = (s16)ret / 16; //removes 4 bits
+	int temp = raw_temp * 1000 / 16;
+	char text[32];
+	int text_len;
+	pr_info("%s: raw=0x%04x, temperature=%d m°C\n", __func__,
+		(unsigned int)ret, temp);
+	ret = simple_read_from_buffer(buffer, length, offset, text, text_len);
+	return ret;
 }
 static ssize_t tmp105_write(struct file *file, const char __user *buf,
-			   size_t count, loff_t *ppos)
+			    size_t count, loff_t *ppos)
 {
+	ssize_t ret;
+	struct tmp105_data *data =
+		file->private_data; //pointer to the point from open() to access struct
+	int temp;
+	//ret = kstrtoint_from_user(__user, count, );
 	pr_info("%s: Wrote succeeded: %zu bytes received\n", __func__, count);
 	return count;
 }
 static int tmp105_release(struct inode *pinode, struct file *pf)
 {
-	pr_info("%s: File successfully opened\n", __func__);
+	pr_info("%s: File successfully released\n", __func__);
 	return 0;
 }
 static int init_hw(struct tmp105_data *data)
@@ -132,26 +159,26 @@ static int tmp105_probe(struct i2c_client *client)
 	cdev_init(
 		&data->cdev,
 		&myfops); // prepares data->cdev and attaches file operations table to it, sets up cdev
-	pr_info("%s: Probed1\n", __func__);
 	ret = cdev_add( // connects that node’s major/minor number to your open(), read(), and write() callbacks.
-		&data->cdev, data->devt,
-		1); 
-	pr_info("%d: Probed12\n", ret);
-        if (ret != 0) {
+		&data->cdev, data->devt, 1);
+	if (ret != 0) {
 		pr_err("%s: Failed to connect device driver (major/minor) to driver's file operations: %d\n",
 		       __func__, ret);
 		goto err_class_destroy;
 	}
-    my_device = device_create(data->class, NULL, data->devt, NULL, "tmp105_0");
-    if(IS_ERR(my_device)){
-        ret = PTR_ERR(my_device);
-		pr_err("%s: Failed to connect device driver (major/minor) to driver's file operations: %d\n",__func__, ret);
-        goto err_class_destroy;
-    }
-    
+	my_device =
+		device_create(data->class, NULL, data->devt, NULL, "tmp105_0");
+	if (IS_ERR(my_device)) {
+		ret = PTR_ERR(my_device);
+		pr_err("%s: Failed to create device driver: %d\n", __func__,
+		       ret);
+		goto err_cdev_del;
+	}
+
 	return ret;
-err_device_destroy:
-    device_destroy(data->class, data->devt);
+err_cdev_del:
+	cdev_del(
+		&data->cdev); //Removes the connection and prevents new opens. Files that are already open can still call your driver. Unregisters character device
 err_class_destroy:
 	class_destroy(data->class);
 err_unregister_chrdev:
@@ -169,8 +196,10 @@ err_free_data:
 static void tmp105_remove(struct i2c_client *client)
 {
 	struct tmp105_data *data = i2c_get_clientdata(client);
-    device_destroy(data->class, data->devt);
+	device_destroy(data->class, data->devt);
+	cdev_del(&data->cdev);
 	unregister_chrdev_region(data->devt, 1);
+	i2c_set_clientdata(client, NULL);
 	kfree(data);
 	pr_info("%s: Removed\n", __func__);
 }
@@ -182,6 +211,5 @@ static struct i2c_driver tmp105_driver = {
     .probe = tmp105_probe,
     .remove = tmp105_remove
 };
-
 
 module_i2c_driver(tmp105_driver);
