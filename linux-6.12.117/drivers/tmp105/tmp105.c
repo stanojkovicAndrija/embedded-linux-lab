@@ -67,7 +67,16 @@ static ssize_t tmp105_write(struct file *file, const char __user *buf,
 	struct tmp105_data *data =
 		file->private_data; //pointer to the point from open() to access struct
 	int temp;
-	//ret = kstrtoint_from_user(__user, count, );
+	ret = kstrtoint_from_user(buf, count, 10, &temp);
+	if(ret){
+		pr_err("%s: Failed to read from user:%d",__func__, ret);
+		return count;
+	}
+	if(temp<9 | temp>12)
+	{
+		pr_err("%s: Insert number between 9-12 to change resolution: inserted:%d",__func__, temp);
+		return -EINVAL;
+	}
 	pr_info("%s: Wrote succeeded: %zu bytes received\n", __func__, count);
 	return count;
 }
@@ -110,6 +119,16 @@ static int init_hw(struct tmp105_data *data)
  *    saves it in data->config, so the driver knows how the sensor is set
  *    up. If the read fails, probe destroys the class, releases the device
  *    numbers and frees data.
+ *
+ * 7. cdev_init() prepares data->cdev and attaches the file operations
+ *    table (myfops) to it. cdev_add() then connects data->devt to the cdev,
+ *    so opening the device node calls my open(), read(), write() and
+ *    release() functions. If cdev_add() fails, probe destroys the class,
+ *    releases the device numbers and frees data.
+ *
+ * 8. device_create() creates the device under the class, and udev uses it
+ *    to make the /dev/tmp105_0 node. If it fails, probe removes the cdev,
+ *    destroys the class, releases the device numbers and frees data.
  */
 static const struct file_operations myfops = { .open = tmp105_open,
 					       .write = tmp105_write,
