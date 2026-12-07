@@ -2,9 +2,6 @@
 #include <linux/cdev.h> /* struct cdev */
 #include <linux/i2c.h> /* struct i2c_client */
 #include <linux/types.h> /* dev_t, u8 */
-MODULE_AUTHOR("Andrija Stanojkovic");
-MODULE_DESCRIPTION("Driver for temperature sensor 105");
-MODULE_LICENSE("GPL");
 /*
  * A character driver is kernel code that lets programs interact with a
  * device through a file, usually under /dev. Programs use ordinary
@@ -23,10 +20,24 @@ struct tmp105_data {
 	u8 config; /* Cached value of the configuration register. */
 	struct class *class; /* new: so remove() can destroy it */
 };
+static const uint8_t temp_reg = 0x00;
+static const uint8_t conf_reg = 0x01;
+static const uint8_t res_val[4] = { 0x00, 0x20, 0x40, 0x60 };
+
 static const struct of_device_id tmp105_idtable[] = { { .compatible =
 								"ti,tmp105" },
 						      {} };
 MODULE_DEVICE_TABLE(of, tmp105_idtable);
+static int init_conf_reg(struct tmp105_data *data)
+{
+	int ret = 0;
+	ret = i2c_smbus_read_byte_data(data->client, conf_reg);
+	if (ret < 0) {
+		return ret;
+	}
+	data->config = ret;
+	return 0;
+}
 static int tmp105_open(struct inode *inode, struct file *file)
 {
 	struct tmp105_data *my_data;
@@ -44,7 +55,7 @@ static ssize_t tmp105_read(struct file *file, char *buffer, size_t length,
 	ssize_t ret;
 	struct tmp105_data *data =
 		file->private_data; //pointer to the pointer from open()
-	ret = i2c_smbus_read_word_swapped(data->client, 0x00);
+	ret = i2c_smbus_read_word_swapped(data->client, temp_reg);
 	if (ret < 0) {
 		pr_err("%s: Failed to read from temperature configuration register: %d\n",
 		       __func__, ret);
@@ -54,45 +65,50 @@ static ssize_t tmp105_read(struct file *file, char *buffer, size_t length,
 	int temp = raw_temp * 1000 / 16;
 	char text[32];
 	int text_len;
-	pr_info("%s: raw=0x%04x, temperature=%d m°C\n", __func__,
-		(unsigned int)ret, temp);
+	pr_info("%s: raw=0x%04x, temperature=%d °C\n", __func__,
+		(unsigned int)ret, temp / 1000);
 	text_len = scnprintf(text, sizeof(text), "%d\n", temp);
-	ret = simple_read_from_buffer(buffer, length, offset, text, text_len);//copies result from kernel to user space
+	ret = simple_read_from_buffer(
+		buffer, length, offset, text,
+		text_len); //copies result from kernel to user space
 	return ret;
 }
 static ssize_t tmp105_write(struct file *file, const char __user *buf,
 			    size_t count, loff_t *ppos)
 {
-	ssize_t ret;
+	int ret;
 	struct tmp105_data *data =
 		file->private_data; //pointer to the point from open() to access struct
 	int temp;
 	ret = kstrtoint_from_user(buf, count, 10, &temp);
-	if(ret){
-		pr_err("%s: Failed to read from user:%d",__func__, ret);
+	if (ret) {
+		pr_err("%s: Failed to read from user:%d", __func__, ret);
 		return count;
 	}
-	if(temp<9 | temp>12)
-	{
-		pr_err("%s: Insert number between 9-12 to change resolution: inserted:%d",__func__, temp);
+	if (temp < 9 | temp > 12) {
+		pr_err("%s: Insert number between 9-12 to change resolution: inserted:%d",
+		       __func__, temp);
 		return -EINVAL;
 	}
-	pr_info("%s: Wrote succeeded: %zu bytes received\n", __func__, count);
+	ret = i2c_smbus_write_byte_data(data->client, conf_reg,
+					res_val[temp - 9]);
+	if (ret < 0) {
+		pr_err("%s: Failed to change temperature resolution:%d",
+		       __func__, ret);
+		return -EINVAL;
+	}
+	ret = init_conf_reg(data);
+	if (ret < 0) {
+		pr_err("%s: Failed to update new config:%d", __func__, ret);
+		return count;
+	}
+	pr_info("%s: Resolution changed: 0x%02x new config\n", __func__,
+		data->config);
 	return count;
 }
 static int tmp105_release(struct inode *pinode, struct file *pf)
 {
 	pr_info("%s: File successfully released\n", __func__);
-	return 0;
-}
-static int init_hw(struct tmp105_data *data)
-{
-	int ret = 0;
-	ret = i2c_smbus_read_byte_data(data->client, 0x01);
-	if (ret < 0) {
-		return ret;
-	}
-	data->config = ret;
 	return 0;
 }
 /*
@@ -115,7 +131,7 @@ static int init_hw(struct tmp105_data *data)
  * 5. class_create() creates a class so the device can be used from user
  *    space and accessed through /dev.
  *
- * 6. init_hw() reads the sensor's configuration register over I2C and
+ * 6. init_conf_reg() reads the sensor's configuration register over I2C and
  *    saves it in data->config, so the driver knows how the sensor is set
  *    up. If the read fails, probe destroys the class, releases the device
  *    numbers and frees data.
@@ -168,7 +184,7 @@ static int tmp105_probe(struct i2c_client *client)
 		pr_err("%s: Failed to create class: %d\n", __func__, ret);
 		goto err_unregister_chrdev;
 	}
-	ret = init_hw(data);
+	ret = init_conf_reg(data);
 	if (ret != 0) {
 		pr_err("%s: Failed to read from sensor configuration register: %d\n",
 		       __func__, ret);
@@ -208,16 +224,12 @@ err_free_data:
 	kfree(data);
 	return ret;
 }
-
-/*
- * Remove: release the device numbers and free the memory allocated with
- * kzalloc() in probe.
- */
 static void tmp105_remove(struct i2c_client *client)
 {
 	struct tmp105_data *data = i2c_get_clientdata(client);
 	device_destroy(data->class, data->devt);
 	cdev_del(&data->cdev);
+	class_destroy(data->class);
 	unregister_chrdev_region(data->devt, 1);
 	i2c_set_clientdata(client, NULL);
 	kfree(data);
@@ -231,5 +243,7 @@ static struct i2c_driver tmp105_driver = {
     .probe = tmp105_probe,
     .remove = tmp105_remove
 };
-
+MODULE_AUTHOR("Andrija Stanojkovic");
+MODULE_DESCRIPTION("Driver for temperature sensor 105");
+MODULE_LICENSE("GPL");
 module_i2c_driver(tmp105_driver);
