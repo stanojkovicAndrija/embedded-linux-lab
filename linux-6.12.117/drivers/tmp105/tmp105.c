@@ -12,6 +12,7 @@
  * The driver reads the sensor over I2C and sends the temperature back as
  * text.
  */
+
 static struct device *my_device;
 struct tmp105_data {
 	struct i2c_client *client; /* I2C client used to access the sensor. */
@@ -20,10 +21,26 @@ struct tmp105_data {
 	u8 config; /* Cached value of the configuration register. */
 	struct class *class; /* new: so remove() can destroy it */
 };
-static const uint8_t temp_reg = 0x00;
-static const uint8_t conf_reg = 0x01;
+#define TMP105_REG_TEMP 0x00
+#define TMP105_REG_CONF 0x01
+
 static const uint8_t res_val[4] = { 0x00, 0x20, 0x40, 0x60 };
 
+/*
+ * Device tree match table:
+ *
+ * 1. tmp105_idtable lists the "compatible" strings this driver supports.
+ *    If a device tree node has compatible = "ti,tmp105", the kernel knows
+ *    this driver should handle it and calls tmp105_probe().
+ *
+ * 2. The empty {} at the end marks the end of the list. The kernel stops
+ *    searching when it reaches it.
+ *
+ * 3. MODULE_DEVICE_TABLE(of, tmp105_idtable) copies the table into the
+ *    module file (.ko). This lets udev/modprobe load the module
+ *    automatically when a matching device tree node is found. "of" stands
+ *    for Open Firmware, the old name for device tree.
+ */
 static const struct of_device_id tmp105_idtable[] = { { .compatible =
 								"ti,tmp105" },
 						      {} };
@@ -31,31 +48,45 @@ MODULE_DEVICE_TABLE(of, tmp105_idtable);
 static int init_conf_reg(struct tmp105_data *data)
 {
 	int ret = 0;
-	ret = i2c_smbus_read_byte_data(data->client, conf_reg);
+	ret = i2c_smbus_read_byte_data(data->client, TMP105_REG_CONF);
 	if (ret < 0) {
 		return ret;
 	}
 	data->config = ret;
 	return 0;
 }
+/*
+ * Open steps:
+ *
+ * Called when a program opens /dev/tmp105_0. For example, cat opens the
+ * file before it reads it.
+ *
+ * 1. inode->i_cdev points to data->cdev, the cdev that probe registered
+ *    with cdev_add(). container_of() uses that pointer to get the address
+ *    of the whole struct tmp105_data that contains it.
+ *
+ * 2. file->private_data saves that pointer in the open file. Later, read()
+ *    and write() get the same struct from file->private_data, so they can
+ *    use data->client to talk to the sensor.
+ *
+ * 3. Returning 0 tells the kernel that the open succeeded.
+ */
 static int tmp105_open(struct inode *inode, struct file *file)
 {
 	struct tmp105_data *my_data;
-	my_data = container_of(
-		inode->i_cdev, struct tmp105_data,
-		cdev); //container_of from the inode->i_cdev - that points to tmp105_data ->cdev(character device for /dev/tmp105_0), it gets the address from that pointer to get the address of whole struct tmp105_data
-	file->private_data =
-		my_data; //saves that pointer so we can access data when needed
+	my_data = container_of(inode->i_cdev, struct tmp105_data, cdev);
+	file->private_data = my_data;
 	pr_info("%s: File successfully opened\n", __func__);
 	return 0;
 }
+
 static ssize_t tmp105_read(struct file *file, char *buffer, size_t length,
 			   loff_t *offset)
 {
 	ssize_t ret;
 	struct tmp105_data *data =
 		file->private_data; //pointer to the pointer from open()
-	ret = i2c_smbus_read_word_swapped(data->client, temp_reg);
+	ret = i2c_smbus_read_word_swapped(data->client, TMP105_REG_TEMP);
 	if (ret < 0) {
 		pr_err("%s: Failed to read from temperature configuration register: %d\n",
 		       __func__, ret);
@@ -73,14 +104,56 @@ static ssize_t tmp105_read(struct file *file, char *buffer, size_t length,
 		text_len); //copies result from kernel to user space
 	return ret;
 }
+
+static int tmp105_mode_shutdown(struct tmp105_data *data, bool shutdown)
+{
+	int ret = 1;
+	if (shutdown) {
+		ret = i2c_smbus_write_byte_data(data->client, TMP105_REG_CONF,
+						data->config | BIT(0));
+		if (ret < 0) {
+			pr_err("%s: Failed to turn on shutdown mode:%d",
+			       __func__, ret);
+			return -EINVAL;
+		}
+	}
+	if (!shutdown) {
+		ret = i2c_smbus_write_byte_data(data->client, TMP105_REG_CONF,
+						data->config & ~BIT(0));
+		if (ret < 0) {
+			pr_err("%s: Failed to turn off shutdown mode:%d",
+			       __func__, ret);
+			return -EINVAL;
+		}
+	}
+	return ret;
+}
+
 static ssize_t tmp105_write(struct file *file, const char __user *buf,
 			    size_t count, loff_t *ppos)
 {
+	char cmd[32];
 	int ret;
+	bool shutdown;
 	struct tmp105_data *data =
 		file->private_data; //pointer to the point from open() to access struct
 	int temp;
-	ret = kstrtoint_from_user(buf, count, 10, &temp);
+	if (count >= sizeof(cmd))
+		return -EINVAL;
+	if (copy_from_user(cmd, buf, count))
+		return -EFAULT;
+	cmd[count] = '\0';
+	shutdown = sysfs_streq(cmd, "shutdown");
+	if (shutdown || sysfs_streq(cmd,"remove")) {
+		ret = tmp105_mode_shutdown(data, shutdown);
+		if (ret < 0) {
+			pr_err("%s: Failed  resolution:%d", __func__, ret);
+			return -EINVAL;
+		}
+	}
+	else
+	{
+		ret = kstrtoint_from_user(buf, count, 10, &temp);
 	if (ret) {
 		pr_err("%s: Failed to read from user:%d", __func__, ret);
 		return count;
@@ -90,13 +163,15 @@ static ssize_t tmp105_write(struct file *file, const char __user *buf,
 		       __func__, temp);
 		return -EINVAL;
 	}
-	ret = i2c_smbus_write_byte_data(data->client, conf_reg,
+	ret = i2c_smbus_write_byte_data(data->client, TMP105_REG_CONF,
 					res_val[temp - 9]);
 	if (ret < 0) {
 		pr_err("%s: Failed to change temperature resolution:%d",
 		       __func__, ret);
 		return -EINVAL;
 	}
+	}
+	
 	ret = init_conf_reg(data);
 	if (ret < 0) {
 		pr_err("%s: Failed to update new config:%d", __func__, ret);
@@ -235,6 +310,25 @@ static void tmp105_remove(struct i2c_client *client)
 	kfree(data);
 	pr_info("%s: Removed\n", __func__);
 }
+/*
+ * I2C driver registration:
+ *
+ * 1. tmp105_driver describes this driver to the I2C core: its name, which
+ *    devices it supports, and which functions to call.
+ *
+ * 2. .driver.name is the driver's name. It appears as
+ *    /sys/bus/i2c/drivers/tmp105.
+ *
+ * 3. .of_match_table points to tmp105_idtable, so the I2C core can match
+ *    this driver to "ti,tmp105" nodes in the device tree.
+ *
+ * 4. .probe is called when a matching device is found. .remove is called
+ *    when the device is unbound or the module is unloaded.
+ *
+ * 5. module_i2c_driver() generates the module's init and exit functions.
+ *    On load it registers tmp105_driver with i2c_add_driver(). On unload
+ *    it unregisters it with i2c_del_driver().
+ */
 static struct i2c_driver tmp105_driver = {
     .driver = {
         .name = "tmp105",
