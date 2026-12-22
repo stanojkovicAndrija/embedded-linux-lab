@@ -29,12 +29,12 @@
 #include "hw/core/registerfields.h"
 #include "trace.h"
 
-FIELD(CONFIG, SHUTDOWN_MODE,        0, 1)
-FIELD(CONFIG, THERMOSTAT_MODE,      1, 1)
-FIELD(CONFIG, POLARITY,             2, 1)
-FIELD(CONFIG, FAULT_QUEUE,          3, 2)
+FIELD(CONFIG, SHUTDOWN_MODE, 0, 1)
+FIELD(CONFIG, THERMOSTAT_MODE, 1, 1)
+FIELD(CONFIG, POLARITY, 2, 1)
+FIELD(CONFIG, FAULT_QUEUE, 3, 2)
 FIELD(CONFIG, CONVERTER_RESOLUTION, 5, 2)
-FIELD(CONFIG, ONE_SHOT,             7, 1)
+FIELD(CONFIG, ONE_SHOT, 7, 1)
 
 static void tmp105_interrupt_update(TMP105State *s)
 {
@@ -43,40 +43,54 @@ static void tmp105_interrupt_update(TMP105State *s)
 
 static void tmp105_alarm_update(TMP105State *s, bool one_shot)
 {
-    if (FIELD_EX8(s->config, CONFIG, SHUTDOWN_MODE) && !one_shot) {
+    if (FIELD_EX8(s->config, CONFIG, SHUTDOWN_MODE) && !one_shot)
+    {
         return;
     }
 
-    if (FIELD_EX8(s->config, CONFIG, THERMOSTAT_MODE)) {
+    if (FIELD_EX8(s->config, CONFIG, THERMOSTAT_MODE))
+    {
         /*
          * TM == 1 : Interrupt mode. We signal Alert when the
          * temperature rises above T_high, and expect the guest to clear
          * it (eg by reading a device register).
          */
-        if (s->detect_falling) {
-            if (s->temperature < s->limit[0]) {
+        if (s->detect_falling)
+        {
+            if (s->temperature < s->limit[0])
+            {
                 s->alarm = 1;
                 s->detect_falling = false;
             }
-        } else {
-            if (s->temperature >= s->limit[1]) {
+        }
+        else
+        {
+            if (s->temperature >= s->limit[1])
+            {
                 s->alarm = 1;
                 s->detect_falling = true;
             }
         }
-    } else {
+    }
+    else
+    {
         /*
          * TM == 0 : Comparator mode. We signal Alert when the temperature
          * rises above T_high, and stop signalling it when the temperature
          * falls below T_low.
          */
-        if (s->detect_falling) {
-            if (s->temperature < s->limit[0]) {
+        if (s->detect_falling)
+        {
+            if (s->temperature < s->limit[0])
+            {
                 s->alarm = 0;
                 s->detect_falling = false;
             }
-        } else {
-            if (s->temperature >= s->limit[1]) {
+        }
+        else
+        {
+            if (s->temperature >= s->limit[1])
+            {
                 s->alarm = 1;
                 s->detect_falling = true;
             }
@@ -105,36 +119,45 @@ static void tmp105_set_temperature(Object *obj, Visitor *v, const char *name,
     TMP105State *s = TMP105(obj);
     int64_t temp;
 
-    if (!visit_type_int(v, name, &temp, errp)) {
+    if (!visit_type_int(v, name, &temp, errp))
+    {
         return;
     }
-    if (temp >= 128000 || temp < -128000) {
+    if (FIELD_EX8(s->config, CONFIG, SHUTDOWN_MODE))
+    {
+        error_setg(errp, "TMP105 is in shutdown mode");
+        return;
+    }
+    if (temp >= 128000 || temp < -128000)
+    {
         error_setg(errp, "value %" PRId64 ".%03" PRIu64 " C is out of range",
                    temp / 1000, temp % 1000);
         return;
     }
 
-    s->temperature = (int16_t) (temp * 256 / 1000);
+    s->temperature = (int16_t)(temp * 256 / 1000);
 
     tmp105_alarm_update(s, false);
 }
 
-static const int tmp105_faultq[4] = { 1, 2, 4, 6 };
+static const int tmp105_faultq[4] = {1, 2, 4, 6};
 
 static void tmp105_read(TMP105State *s)
 {
     s->len = 0;
 
-    if (FIELD_EX8(s->config, CONFIG, THERMOSTAT_MODE)) {
+    if (FIELD_EX8(s->config, CONFIG, THERMOSTAT_MODE))
+    {
         s->alarm = 0;
         tmp105_interrupt_update(s);
     }
 
-    switch (s->pointer & 3) {
+    switch (s->pointer & 3)
+    {
     case TMP105_REG_TEMPERATURE:
-        s->buf[s->len++] = (((uint16_t) s->temperature) >> 8);
-        s->buf[s->len++] = (((uint16_t) s->temperature) >> 0) &
-                (0xf0 << (FIELD_EX8(~s->config, CONFIG, CONVERTER_RESOLUTION)));
+        s->buf[s->len++] = (((uint16_t)s->temperature) >> 8);
+        s->buf[s->len++] = (((uint16_t)s->temperature) >> 0) &
+                           (0xf0 << (FIELD_EX8(~s->config, CONFIG, CONVERTER_RESOLUTION)));
         break;
 
     case TMP105_REG_CONFIG:
@@ -142,13 +165,13 @@ static void tmp105_read(TMP105State *s)
         break;
 
     case TMP105_REG_T_LOW:
-        s->buf[s->len++] = ((uint16_t) s->limit[0]) >> 8;
-        s->buf[s->len++] = ((uint16_t) s->limit[0]) >> 0;
+        s->buf[s->len++] = ((uint16_t)s->limit[0]) >> 8;
+        s->buf[s->len++] = ((uint16_t)s->limit[0]) >> 0;
         break;
 
     case TMP105_REG_T_HIGH:
-        s->buf[s->len++] = ((uint16_t) s->limit[1]) >> 8;
-        s->buf[s->len++] = ((uint16_t) s->limit[1]) >> 0;
+        s->buf[s->len++] = ((uint16_t)s->limit[1]) >> 8;
+        s->buf[s->len++] = ((uint16_t)s->limit[1]) >> 0;
         break;
     }
 
@@ -159,12 +182,14 @@ static void tmp105_write(TMP105State *s)
 {
     trace_tmp105_write(s->i2c.address, s->pointer);
 
-    switch (s->pointer & 3) {
+    switch (s->pointer & 3)
+    {
     case TMP105_REG_TEMPERATURE:
         break;
 
     case TMP105_REG_CONFIG:
-        if (FIELD_EX8(s->buf[0] & ~s->config, CONFIG, SHUTDOWN_MODE)) {
+        if (FIELD_EX8(s->buf[0] & ~s->config, CONFIG, SHUTDOWN_MODE))
+        {
             trace_tmp105_write_shutdown(s->i2c.address);
         }
         s->config = FIELD_DP8(s->buf[0], CONFIG, ONE_SHOT, 0);
@@ -174,9 +199,9 @@ static void tmp105_write(TMP105State *s)
 
     case TMP105_REG_T_LOW:
     case TMP105_REG_T_HIGH:
-        if (s->len >= 3) {
-            s->limit[s->pointer & 1] = (int16_t)
-                    ((((uint16_t) s->buf[0]) << 8) | (s->buf[1] & 0xf0));
+        if (s->len >= 3)
+        {
+            s->limit[s->pointer & 1] = (int16_t)((((uint16_t)s->buf[0]) << 8) | (s->buf[1] & 0xf0));
         }
         tmp105_alarm_update(s, false);
         break;
@@ -187,9 +212,12 @@ static uint8_t tmp105_rx(I2CSlave *i2c)
 {
     TMP105State *s = TMP105(i2c);
 
-    if (s->len < 2) {
+    if (s->len < 2)
+    {
         return s->buf[s->len++];
-    } else {
+    }
+    else
+    {
         return 0xff;
     }
 }
@@ -198,11 +226,15 @@ static int tmp105_tx(I2CSlave *i2c, uint8_t data)
 {
     TMP105State *s = TMP105(i2c);
 
-    if (s->len == 0) {
+    if (s->len == 0)
+    {
         s->pointer = data;
         s->len++;
-    } else {
-        if (s->len <= 2) {
+    }
+    else
+    {
+        if (s->len <= 2)
+        {
             s->buf[s->len - 1] = data;
         }
         s->len++;
@@ -216,7 +248,8 @@ static int tmp105_event(I2CSlave *i2c, enum i2c_event event)
 {
     TMP105State *s = TMP105(i2c);
 
-    if (event == I2C_START_RECV) {
+    if (event == I2C_START_RECV)
+    {
         tmp105_read(s);
     }
 
@@ -251,18 +284,16 @@ static const VMStateDescription vmstate_tmp105_detect_falling = {
     .version_id = 1,
     .minimum_version_id = 1,
     .needed = detect_falling_needed,
-    .fields = (const VMStateField[]) {
+    .fields = (const VMStateField[]){
         VMSTATE_BOOL(detect_falling, TMP105State),
-        VMSTATE_END_OF_LIST()
-    }
-};
+        VMSTATE_END_OF_LIST()}};
 
 static const VMStateDescription vmstate_tmp105 = {
     .name = "TMP105",
     .version_id = 0,
     .minimum_version_id = 0,
     .post_load = tmp105_post_load,
-    .fields = (const VMStateField[]) {
+    .fields = (const VMStateField[]){
         VMSTATE_UINT8(len, TMP105State),
         VMSTATE_UINT8_ARRAY(buf, TMP105State, 2),
         VMSTATE_UINT8(pointer, TMP105State),
@@ -271,13 +302,8 @@ static const VMStateDescription vmstate_tmp105 = {
         VMSTATE_INT16_ARRAY(limit, TMP105State, 2),
         VMSTATE_UINT8(alarm, TMP105State),
         VMSTATE_I2C_SLAVE(i2c, TMP105State),
-        VMSTATE_END_OF_LIST()
-    },
-    .subsections = (const VMStateDescription * const []) {
-        &vmstate_tmp105_detect_falling,
-        NULL
-    }
-};
+        VMSTATE_END_OF_LIST()},
+    .subsections = (const VMStateDescription *const[]){&vmstate_tmp105_detect_falling, NULL}};
 
 static void tmp105_reset(I2CSlave *i2c)
 {
@@ -326,11 +352,11 @@ static void tmp105_class_init(ObjectClass *klass, const void *data)
 }
 
 static const TypeInfo tmp105_info = {
-    .name          = TYPE_TMP105,
-    .parent        = TYPE_I2C_SLAVE,
+    .name = TYPE_TMP105,
+    .parent = TYPE_I2C_SLAVE,
     .instance_size = sizeof(TMP105State),
     .instance_init = tmp105_initfn,
-    .class_init    = tmp105_class_init,
+    .class_init = tmp105_class_init,
 };
 
 static void tmp105_register_types(void)
